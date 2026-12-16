@@ -1,0 +1,35 @@
+name: Postar no Instagram
+
+on:
+  schedule:
+    # Todos os dias às 18h (horário de Brasília) = 21h UTC
+    - cron: "0 21 * * *"
+  workflow_dispatch: # permite postar na hora, pelo botão "Run workflow"
+
+permissions:
+  contents: write
+
+jobs:
+  postar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Publicar a estampa do dia
+        env:
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IMAGE_BASE_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/fotos
+        run: python robo_instagram.py
+
+      - name: Salvar registro do que já foi postado
+        run: |
+          git config user.name "robo-instagram"
+          git config user.email "robo@users.noreply.github.com"
+          git add postados.json
+          git commit -m "Post do dia registrado" || echo "Nada para salvar"
+          git push
