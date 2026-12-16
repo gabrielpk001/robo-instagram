@@ -156,6 +156,14 @@ def legenda_com_ia(post, caminho_foto):
     if not chave:
         return None
     dados_img = caminho_foto.read_bytes()
+    if dados_img[:8] == b"\x89PNG\r\n\x1a\n":
+        tipo_img = "image/png"
+    elif dados_img[:3] == b"\xff\xd8\xff":
+        tipo_img = "image/jpeg"
+    elif dados_img[:4] == b"RIFF" and dados_img[8:12] == b"WEBP":
+        tipo_img = "image/webp"
+    else:
+        tipo_img = "image/jpeg"
     if len(dados_img) > 3_500_000:
         print("Imagem grande demais para a IA (máx. ~3,5 MB). Usando legenda pronta.")
         return None
@@ -166,7 +174,7 @@ def legenda_com_ia(post, caminho_foto):
             "role": "user",
             "content": [
                 {"type": "image", "source": {
-                    "type": "base64", "media_type": "image/jpeg",
+                    "type": "base64", "media_type": tipo_img,
                     "data": base64.b64encode(dados_img).decode()}},
                 {"type": "text", "text": INSTRUCOES_IA.format(
                     nome=post["nome"], categoria=post["categoria"],
@@ -174,14 +182,18 @@ def legenda_com_ia(post, caminho_foto):
             ],
         }],
     }
+    cabecalhos = {
+        "authorization": f"Bearer {chave}",
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    workspace = os.environ.get("ANTHROPIC_WORKSPACE_ID", "").strip()
+    if workspace:
+        cabecalhos["anthropic-workspace-id"] = workspace
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages",
         data=json.dumps(corpo).encode(),
-        headers={
-            "x-api-key": chave,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-        },
+        headers=cabecalhos,
         method="POST",
     )
     try:
@@ -191,7 +203,13 @@ def legenda_com_ia(post, caminho_foto):
         if len(texto) > 2100:  # limite do Instagram é 2.200 caracteres
             texto = texto[:2100]
         return texto or None
-    except Exception as e:  # se a IA falhar, o post sai mesmo assim
+    except urllib.error.HTTPError as e:  # se a IA falhar, o post sai mesmo assim
+        detalhe = e.read().decode(errors="replace")
+        print(f"Não consegui gerar a legenda com IA (erro {e.code}).")
+        print(f"Motivo informado pela IA: {detalhe}")
+        print("Usando legenda pronta.")
+        return None
+    except Exception as e:
         print(f"Não consegui gerar a legenda com IA ({e}). Usando legenda pronta.")
         return None
 
