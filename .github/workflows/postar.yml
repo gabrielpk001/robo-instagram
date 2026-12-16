@@ -1,10 +1,7 @@
 name: Postar no Instagram
 
 on:
-  schedule:
-    # Todos os dias às 9h e às 18h (horário de Brasília = UTC - 3)
-    - cron: "7 12 * * *"
-    - cron: "7 21 * * *"
+  # Os horários (9h e 18h) são disparados pelo site cron-job.org
   workflow_dispatch: # permite rodar na hora, pelo botão "Run workflow"
     inputs:
       somente_teste:
