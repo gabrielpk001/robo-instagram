@@ -5,19 +5,23 @@ Como funciona:
   1. Lê a lista de posts em posts.csv (arquivo da imagem, categoria, legenda).
   2. Escolhe a próxima estampa ainda não postada, alternando as categorias
      (ex.: católica, geek, católica, geek, outra...).
-  3. Publica no Instagram pela API oficial (Instagram API com login do Instagram).
-  4. Anota o que foi postado em postados.json, para nunca repetir.
+  3. Se a legenda estiver vazia, a IA do Claude olha a estampa e escreve
+     uma legenda própria para ela (se não houver chave da IA, usa modelos prontos).
+  4. Publica no Instagram pela API oficial (login unificado).
+  5. Anota o que foi postado em postados.json, para nunca repetir.
 
 Variáveis de ambiente necessárias (configuradas como "Secrets" no GitHub):
   IG_USER_ID       -> ID da conta profissional do Instagram
   IG_ACCESS_TOKEN  -> token de acesso de longa duração
   IMAGE_BASE_URL   -> endereço público da pasta de fotos
                       (preenchido automaticamente pelo GitHub Actions)
+  ANTHROPIC_API_KEY -> (opcional) chave da API do Claude, para legendas com IA
 
 Teste sem postar nada:
   python robo_instagram.py --teste
 """
 
+import base64
 import csv
 import json
 import os
@@ -34,7 +38,7 @@ ARQ_POSTS = PASTA / "posts.csv"
 ARQ_POSTADOS = PASTA / "postados.json"
 PASTA_FOTOS = PASTA / "fotos"
 
-API = "https://graph.instagram.com/v21.0"
+API = "https://graph.facebook.com/v24.0"
 
 # Ordem em que as categorias se revezam. "catolica" e "geek" aparecem mais vezes
 # porque são o foco da loja.
@@ -118,9 +122,85 @@ def escolher_proximo(posts, postados):
     return pendentes[0]
 
 
-def montar_legenda(post):
+MODELO_IA = "claude-haiku-5-5"
+
+INSTRUCOES_IA = """Você é o social media da Cg Essência Store, uma loja brasileira de camisas
+estampadas (foco em estampas católicas e geek). Olhe a imagem do mockup e escreva
+UMA legenda de Instagram em português do Brasil para esta camisa.
+
+Dados da camisa:
+- Nome da estampa: {nome}
+- Categoria: {categoria}
+
+Regras:
+- Comece com uma frase de impacto que fale da estampa que aparece na imagem
+  (cores, desenho, frase escrita nela, estilo).
+- Tom: {tom}
+- 2 a 4 frases curtas, com alguns emojis (sem exagero).
+- Termine com: "📲 Peça pelo direct ou pelo link na bio!"
+- Depois, numa linha separada, 6 a 10 hashtags relevantes em português,
+  sempre incluindo #cgessenciastore.
+- Não invente preço, tamanhos, promoções ou prazos.
+- Não cite marcas, personagens ou franquias pelo nome.
+- Responda só com a legenda, sem aspas e sem explicações."""
+
+TOM = {
+    "catolica": "acolhedor e cheio de fé, respeitoso com a religião",
+    "geek": "divertido e descontraído, falando com o público nerd/gamer",
+    "outra": "leve e moderno, destacando estilo e conforto",
+}
+
+
+def legenda_com_ia(post, caminho_foto):
+    chave = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    if not chave:
+        return None
+    dados_img = caminho_foto.read_bytes()
+    if len(dados_img) > 3_500_000:
+        print("Imagem grande demais para a IA (máx. ~3,5 MB). Usando legenda pronta.")
+        return None
+    corpo = {
+        "model": MODELO_IA,
+        "max_tokens": 600,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/jpeg",
+                    "data": base64.b64encode(dados_img).decode()}},
+                {"type": "text", "text": INSTRUCOES_IA.format(
+                    nome=post["nome"], categoria=post["categoria"],
+                    tom=TOM[post["categoria"]])},
+            ],
+        }],
+    }
+    req = urllib.request.Request(
+        "https://api.anthropic.com/v1/messages",
+        data=json.dumps(corpo).encode(),
+        headers={
+            "x-api-key": chave,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            resp = json.loads(r.read().decode())
+        texto = "".join(b.get("text", "") for b in resp.get("content", [])).strip()
+        if len(texto) > 2100:  # limite do Instagram é 2.200 caracteres
+            texto = texto[:2100]
+        return texto or None
+    except Exception as e:  # se a IA falhar, o post sai mesmo assim
+        print(f"Não consegui gerar a legenda com IA ({e}). Usando legenda pronta.")
+        return None
+
+
+def montar_legenda(post, caminho_foto=None):
     if post["legenda"]:
         texto = post["legenda"]
+    elif caminho_foto and (texto_ia := legenda_com_ia(post, caminho_foto)):
+        return texto_ia
     else:
         modelo = random.choice(LEGENDAS_PADRAO[post["categoria"]])
         texto = modelo.format(nome=post["nome"])
@@ -193,7 +273,7 @@ def main():
     if caminho_foto.suffix.lower() not in (".jpg", ".jpeg"):
         raise SystemExit(f"O Instagram só aceita JPG pela API. Converta: {post['arquivo']}")
 
-    legenda = montar_legenda(post)
+    legenda = montar_legenda(post, caminho_foto)
     print(f"Próximo post: {post['arquivo']} ({post['categoria']})")
     print("Legenda:\n" + legenda + "\n")
 
@@ -211,6 +291,7 @@ def main():
         "arquivo": post["arquivo"],
         "categoria": post["categoria"],
         "media_id": media_id,
+        "legenda": legenda,
         "data": datetime.now().strftime("%Y-%m-%d %H:%M"),
     })
     salvar_postados(postados)
