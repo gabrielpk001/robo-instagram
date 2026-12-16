@@ -5,7 +5,12 @@ on:
     # Todos os dias às 9h e às 18h (horário de Brasília = UTC - 3)
     - cron: "7 12 * * *"
     - cron: "7 21 * * *"
-  workflow_dispatch: # permite postar na hora, pelo botão "Run workflow"
+  workflow_dispatch: # permite rodar na hora, pelo botão "Run workflow"
+    inputs:
+      somente_teste:
+        description: "Só testar (mostra a legenda, NÃO posta)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,7 +31,12 @@ jobs:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           IMAGE_BASE_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/fotos
-        run: python robo_instagram.py
+        run: |
+          if [ "${{ inputs.somente_teste }}" = "true" ]; then
+            python robo_instagram.py --teste
+          else
+            python robo_instagram.py
+          fi
 
       - name: Salvar registro do que já foi postado
         run: |
