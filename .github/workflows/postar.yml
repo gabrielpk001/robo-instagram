@@ -2,7 +2,7 @@ name: Postar no Instagram
 
 on:
   schedule:
-       # Todos os dias às 9h e às 18h (horário de Brasília = UTC - 3)
+    # Todos os dias às 9h e às 18h (horário de Brasília = UTC - 3)
     - cron: "0 12 * * *"
     - cron: "0 21 * * *"
   workflow_dispatch: # permite postar na hora, pelo botão "Run workflow"
@@ -24,6 +24,7 @@ jobs:
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           IMAGE_BASE_URL: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/fotos
         run: python robo_instagram.py
 
