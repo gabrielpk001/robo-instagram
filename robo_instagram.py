@@ -23,6 +23,7 @@ Teste sem postar nada:
 
 import base64
 import csv
+import subprocess
 import json
 import os
 import random
@@ -37,6 +38,7 @@ PASTA = Path(__file__).resolve().parent
 ARQ_POSTS = PASTA / "posts.csv"
 ARQ_POSTADOS = PASTA / "postados.json"
 PASTA_FOTOS = PASTA / "fotos"
+PASTA_PRONTAS = PASTA / "prontas"  # fotos já ajustadas para o Instagram
 
 API = "https://graph.facebook.com/v24.0"
 
@@ -228,6 +230,66 @@ def montar_legenda(post, caminho_foto=None):
 
 
 # ----------------------------------------------------------------------------
+# Ajuste automático da imagem para as regras da API do Instagram
+#   - formato JPEG
+#   - proporção entre 4:5 (retrato) e 1.91:1 (paisagem)
+#   - largura máxima 1440 px
+# ----------------------------------------------------------------------------
+
+def _carregar_pillow():
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        print("Instalando o Pillow (biblioteca de imagens)...")
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pillow"], check=True)
+        from PIL import Image, ImageOps
+    return Image, ImageOps
+
+
+def preparar_imagem(caminho_foto):
+    Image, ImageOps = _carregar_pillow()
+    img = Image.open(caminho_foto)
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    w, h = img.size
+    proporcao = w / h
+
+    if proporcao < 0.8:          # alta demais (ex.: 3:4, 9:16) -> corta em cima e embaixo
+        novo_h = round(w / 0.8)
+        topo = (h - novo_h) // 2
+        img = img.crop((0, topo, w, topo + novo_h))
+    elif proporcao > 1.91:       # larga demais -> corta nas laterais
+        novo_w = round(h * 1.91)
+        esq = (w - novo_w) // 2
+        img = img.crop((esq, 0, esq + novo_w, h))
+
+    if img.width > 1080:
+        img = img.resize((1080, round(img.height * 1080 / img.width)), Image.LANCZOS)
+
+    PASTA_PRONTAS.mkdir(exist_ok=True)
+    destino = PASTA_PRONTAS / (Path(caminho_foto).stem + ".jpg")
+    img.save(destino, "JPEG", quality=90)
+    print(f"Imagem ajustada: {w}x{h} -> {img.width}x{img.height}")
+    return destino
+
+
+def enviar_para_github(arquivo):
+    """Salva a foto ajustada no repositório para ela ter um endereço público."""
+    rel = str(arquivo.relative_to(PASTA))
+    cmds = [
+        ["git", "config", "user.name", "robo-instagram"],
+        ["git", "config", "user.email", "robo@users.noreply.github.com"],
+        ["git", "add", rel],
+        ["git", "commit", "-m", f"Imagem pronta: {arquivo.name}"],
+        ["git", "push"],
+    ]
+    for c in cmds:
+        r = subprocess.run(c, cwd=PASTA, capture_output=True, text=True)
+        if r.returncode != 0 and c[1] != "commit":  # commit sem mudanças não é erro
+            raise SystemExit(f"Erro ao salvar a imagem no GitHub: {r.stderr}")
+    time.sleep(10)  # dá um tempinho para o GitHub disponibilizar o arquivo
+
+
+# ----------------------------------------------------------------------------
 # API do Instagram
 # ----------------------------------------------------------------------------
 
@@ -288,10 +350,8 @@ def main():
     caminho_foto = PASTA_FOTOS / post["arquivo"]
     if not caminho_foto.exists():
         raise SystemExit(f"Foto não encontrada: fotos/{post['arquivo']}")
-    if caminho_foto.suffix.lower() not in (".jpg", ".jpeg"):
-        raise SystemExit(f"O Instagram só aceita JPG pela API. Converta: {post['arquivo']}")
-
-    legenda = montar_legenda(post, caminho_foto)
+    foto_pronta = preparar_imagem(caminho_foto)
+    legenda = montar_legenda(post, foto_pronta)
     print(f"Próximo post: {post['arquivo']} ({post['categoria']})")
     print("Legenda:\n" + legenda + "\n")
 
@@ -302,7 +362,10 @@ def main():
     user_id = os.environ["IG_USER_ID"]
     token = os.environ["IG_ACCESS_TOKEN"]
     base = os.environ["IMAGE_BASE_URL"].rstrip("/")
-    image_url = f"{base}/{urllib.parse.quote(post['arquivo'])}"
+    if base.endswith("/fotos"):
+        base = base[: -len("/fotos")]
+    enviar_para_github(foto_pronta)
+    image_url = f"{base}/prontas/{urllib.parse.quote(foto_pronta.name)}"
 
     media_id = publicar(image_url, legenda, user_id, token)
     postados.append({
