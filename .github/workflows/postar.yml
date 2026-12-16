@@ -2,7 +2,8 @@ name: Postar no Instagram
 
 on:
   schedule:
-    # Todos os dias às 18h (horário de Brasília) = 21h UTC
+       # Todos os dias às 9h e às 18h (horário de Brasília = UTC - 3)
+    - cron: "0 12 * * *"
     - cron: "0 21 * * *"
   workflow_dispatch: # permite postar na hora, pelo botão "Run workflow"
 
