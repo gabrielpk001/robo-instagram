@@ -1,0 +1,222 @@
+"""
+Robô de postagem diária no Instagram — Cg Essência Store
+
+Como funciona:
+  1. Lê a lista de posts em posts.csv (arquivo da imagem, categoria, legenda).
+  2. Escolhe a próxima estampa ainda não postada, alternando as categorias
+     (ex.: católica, geek, católica, geek, outra...).
+  3. Publica no Instagram pela API oficial (Instagram API com login do Instagram).
+  4. Anota o que foi postado em postados.json, para nunca repetir.
+
+Variáveis de ambiente necessárias (configuradas como "Secrets" no GitHub):
+  IG_USER_ID       -> ID da conta profissional do Instagram
+  IG_ACCESS_TOKEN  -> token de acesso de longa duração
+  IMAGE_BASE_URL   -> endereço público da pasta de fotos
+                      (preenchido automaticamente pelo GitHub Actions)
+
+Teste sem postar nada:
+  python robo_instagram.py --teste
+"""
+
+import csv
+import json
+import os
+import random
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+PASTA = Path(__file__).resolve().parent
+ARQ_POSTS = PASTA / "posts.csv"
+ARQ_POSTADOS = PASTA / "postados.json"
+PASTA_FOTOS = PASTA / "fotos"
+
+API = "https://graph.instagram.com/v21.0"
+
+# Ordem em que as categorias se revezam. "catolica" e "geek" aparecem mais vezes
+# porque são o foco da loja.
+RODIZIO = ["catolica", "geek", "catolica", "geek", "outra"]
+
+# Legendas automáticas (usadas quando a coluna "legenda" do CSV estiver vazia)
+LEGENDAS_PADRAO = {
+    "catolica": [
+        "✝️ Vista a sua fé com estilo! Estampa {nome} disponível agora na Cg Essência Store.",
+        "🙏 Fé que se veste. Conheça a nossa camisa {nome}!",
+        "✨ Para quem leva Deus no coração e no estilo: camisa {nome}.",
+    ],
+    "geek": [
+        "🎮 Atenção, nerds de plantão! A camisa {nome} chegou na Cg Essência Store.",
+        "🚀 Estilo geek para o dia a dia: estampa {nome}.",
+        "👾 Mostre seu lado geek com a camisa {nome}!",
+    ],
+    "outra": [
+        "👕 Novidade na Cg Essência Store: estampa {nome}!",
+        "🔥 Estilo e conforto: conheça a camisa {nome}.",
+    ],
+}
+
+HASHTAGS = {
+    "catolica": "#modacatolica #camisacatolica #fe #catolico #jesus #deus #cgessenciastore",
+    "geek": "#geek #nerd #camisageek #modageek #culturapop #cgessenciastore",
+    "outra": "#camisaestampada #moda #estilo #cgessenciastore",
+}
+
+CHAMADA = "\n\n📲 Peça pelo direct ou pelo link na bio!"
+
+
+# ----------------------------------------------------------------------------
+# Leitura e escolha do próximo post
+# ----------------------------------------------------------------------------
+
+def carregar_posts():
+    with open(ARQ_POSTS, encoding="utf-8-sig", newline="") as f:
+        linhas = list(csv.DictReader(f))
+    posts = []
+    for l in linhas:
+        arquivo = (l.get("arquivo") or "").strip()
+        if not arquivo:
+            continue
+        cat = (l.get("categoria") or "outra").strip().lower()
+        cat = cat.replace("ó", "o").replace("católica", "catolica")
+        if cat not in LEGENDAS_PADRAO:
+            cat = "outra"
+        posts.append({
+            "arquivo": arquivo,
+            "categoria": cat,
+            "nome": (l.get("nome") or Path(arquivo).stem.replace("-", " ").replace("_", " ")).strip(),
+            "legenda": (l.get("legenda") or "").strip(),
+        })
+    return posts
+
+
+def carregar_postados():
+    if ARQ_POSTADOS.exists():
+        return json.loads(ARQ_POSTADOS.read_text(encoding="utf-8"))
+    return []
+
+
+def salvar_postados(postados):
+    ARQ_POSTADOS.write_text(json.dumps(postados, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def escolher_proximo(posts, postados):
+    ja_foi = {p["arquivo"] for p in postados}
+    pendentes = [p for p in posts if p["arquivo"] not in ja_foi]
+    if not pendentes:
+        return None
+
+    # Descobre qual categoria é a vez, com base em quantos posts já foram feitos
+    inicio = len(postados) % len(RODIZIO)
+    ordem = RODIZIO[inicio:] + RODIZIO[:inicio]
+    for cat in ordem:
+        da_vez = [p for p in pendentes if p["categoria"] == cat]
+        if da_vez:
+            return da_vez[0]
+    return pendentes[0]
+
+
+def montar_legenda(post):
+    if post["legenda"]:
+        texto = post["legenda"]
+    else:
+        modelo = random.choice(LEGENDAS_PADRAO[post["categoria"]])
+        texto = modelo.format(nome=post["nome"])
+    if "#" not in texto:
+        texto += CHAMADA + "\n\n" + HASHTAGS[post["categoria"]]
+    return texto
+
+
+# ----------------------------------------------------------------------------
+# API do Instagram
+# ----------------------------------------------------------------------------
+
+def chamar_api(metodo, caminho, params):
+    dados = urllib.parse.urlencode(params).encode()
+    url = f"{API}/{caminho}"
+    if metodo == "GET":
+        req = urllib.request.Request(url + "?" + dados.decode())
+    else:
+        req = urllib.request.Request(url, data=dados, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        corpo = e.read().decode(errors="replace")
+        raise SystemExit(f"Erro da API do Instagram ({e.code}): {corpo}")
+
+
+def publicar(image_url, legenda, user_id, token):
+    # 1) Cria o "container" da mídia
+    r = chamar_api("POST", f"{user_id}/media", {
+        "image_url": image_url,
+        "caption": legenda,
+        "access_token": token,
+    })
+    container = r["id"]
+
+    # 2) Espera o Instagram processar a imagem
+    for _ in range(20):
+        st = chamar_api("GET", container, {"fields": "status_code", "access_token": token})
+        if st.get("status_code") == "FINISHED":
+            break
+        if st.get("status_code") == "ERROR":
+            raise SystemExit("O Instagram não conseguiu processar a imagem (use JPG de até 8 MB).")
+        time.sleep(5)
+
+    # 3) Publica
+    r = chamar_api("POST", f"{user_id}/media_publish", {
+        "creation_id": container,
+        "access_token": token,
+    })
+    return r["id"]
+
+
+# ----------------------------------------------------------------------------
+
+def main():
+    modo_teste = "--teste" in sys.argv
+
+    posts = carregar_posts()
+    postados = carregar_postados()
+    post = escolher_proximo(posts, postados)
+
+    if post is None:
+        print("⚠️  Todas as estampas do posts.csv já foram postadas. Adicione novas!")
+        return
+
+    caminho_foto = PASTA_FOTOS / post["arquivo"]
+    if not caminho_foto.exists():
+        raise SystemExit(f"Foto não encontrada: fotos/{post['arquivo']}")
+    if caminho_foto.suffix.lower() not in (".jpg", ".jpeg"):
+        raise SystemExit(f"O Instagram só aceita JPG pela API. Converta: {post['arquivo']}")
+
+    legenda = montar_legenda(post)
+    print(f"Próximo post: {post['arquivo']} ({post['categoria']})")
+    print("Legenda:\n" + legenda + "\n")
+
+    if modo_teste:
+        print("[modo teste] Nada foi postado.")
+        return
+
+    user_id = os.environ["IG_USER_ID"]
+    token = os.environ["IG_ACCESS_TOKEN"]
+    base = os.environ["IMAGE_BASE_URL"].rstrip("/")
+    image_url = f"{base}/{urllib.parse.quote(post['arquivo'])}"
+
+    media_id = publicar(image_url, legenda, user_id, token)
+    postados.append({
+        "arquivo": post["arquivo"],
+        "categoria": post["categoria"],
+        "media_id": media_id,
+        "data": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    })
+    salvar_postados(postados)
+    restantes = len(posts) - len(postados)
+    print(f"✅ Postado! ID {media_id}. Faltam {restantes} estampas na fila.")
+
+
+if __name__ == "__main__":
+    main()
