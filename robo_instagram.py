@@ -108,9 +108,35 @@ def salvar_postados(postados):
     ARQ_POSTADOS.write_text(json.dumps(postados, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _normalizar(nome):
+    import unicodedata
+    base = unicodedata.normalize("NFKD", Path(nome).stem).encode("ascii", "ignore").decode()
+    return "".join(c for c in base.lower() if c.isalnum())
+
+
+def achar_foto(arquivo):
+    """Acha a foto mesmo com diferença de maiúscula, acento, espaço, _ ou - e extensão."""
+    exato = PASTA_FOTOS / arquivo
+    if exato.exists():
+        return exato
+    alvo = _normalizar(arquivo)
+    if PASTA_FOTOS.exists():
+        for f in PASTA_FOTOS.iterdir():
+            if f.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and _normalizar(f.name) == alvo:
+                return f
+    return None
+
+
 def escolher_proximo(posts, postados):
     ja_foi = {p["arquivo"] for p in postados}
-    pendentes = [p for p in posts if p["arquivo"] not in ja_foi]
+    pendentes = []
+    for p in posts:
+        if p["arquivo"] in ja_foi:
+            continue
+        if achar_foto(p["arquivo"]) is None:
+            print(f"⚠️  Pulando {p['arquivo']}: foto não encontrada na pasta fotos/")
+            continue
+        pendentes.append(p)
     if not pendentes:
         return None
 
@@ -344,12 +370,13 @@ def main():
     post = escolher_proximo(posts, postados)
 
     if post is None:
-        print("⚠️  Todas as estampas do posts.csv já foram postadas. Adicione novas!")
+        print("⚠️  Nenhuma estampa disponível para postar (todas já foram, ou as fotos")
+        print("    não foram encontradas). Adicione novas fotos e linhas no posts.csv!")
+        if PASTA_FOTOS.exists():
+            print("Fotos que existem na pasta fotos/: " + ", ".join(sorted(f.name for f in PASTA_FOTOS.iterdir())))
         return
 
-    caminho_foto = PASTA_FOTOS / post["arquivo"]
-    if not caminho_foto.exists():
-        raise SystemExit(f"Foto não encontrada: fotos/{post['arquivo']}")
+    caminho_foto = achar_foto(post["arquivo"])
     foto_pronta = preparar_imagem(caminho_foto)
     legenda = montar_legenda(post, foto_pronta)
     print(f"Próximo post: {post['arquivo']} ({post['categoria']})")
